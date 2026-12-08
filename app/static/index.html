@@ -32,6 +32,20 @@
   .pill.ok { background:#dafbe1; color:var(--ok); } .pill.warn { background:#fff8c5; color:var(--warn); } .pill.err { background:#ffebe9; color:var(--err); }
   .mut { color:var(--mut); font-size:12px; }
   #ops { display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
+  textarea { width:100%; padding:7px 9px; border:1px solid var(--bd); border-radius:6px; font-size:13.5px; font-family:ui-monospace,monospace; resize:vertical; }
+  .inv-summary { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 4px; }
+  .inv-grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:8px; }
+  @media (max-width:860px){ .inv-grid { grid-template-columns:1fr; } }
+  .inv-col h3 { font-size:13px; margin:8px 0 4px; }
+  .chips { display:flex; flex-wrap:wrap; gap:4px; }
+  .chip { font-family:ui-monospace,monospace; font-size:12px; border:1px solid var(--bd); border-radius:10px; padding:1px 8px; background:#f6f8fa; }
+  .chip.ok { background:#dafbe1; border-color:#abdfb8; color:var(--ok); }
+  .chip.err { background:#ffebe9; border-color:#ffb3b8; color:var(--err); font-weight:600; }
+  .chip.warn { background:#fff8c5; border-color:#e8d47a; color:var(--warn); }
+  .chip.info { background:#ddf4ff; border-color:#9cd1ff; color:#0a3069; }
+  .kv { font-size:12.5px; line-height:1.7; }
+  .kv b { font-family:ui-monospace,monospace; }
+  tr.clickable { cursor:pointer; } tr.clickable:hover { background:#f0f6ff; }
 </style>
 </head>
 <body>
@@ -64,6 +78,31 @@
     </div>
   </div>
 
+  <div class="card" id="invCard">
+    <h2>交班盘点单（检定员 · 双工位页 · 同时仅一张在办，盘点期间换签照常）</h2>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end">
+      <div style="min-width:240px;flex:1">
+        <label>盘点单号</label>
+        <input id="invNo" value="INV-DEMO-01">
+      </div>
+      <button class="primary" onclick="openInv()">开盘点单</button>
+      <button onclick="loadCurrentInv()">查询在办单 / 重启续办</button>
+      <button onclick="fillDemoScans()">填入演示扫描清单</button>
+    </div>
+    <div id="invStatus" class="mut" style="margin-top:8px">盘点状态加载中…</div>
+    <label style="margin-top:8px">实扫号（清点完一次提交；每行一个，也支持逗号/空格/顿号分隔）</label>
+    <textarea id="invScanned" rows="4" placeholder="例如：SL-2002&#10;SL-2004&#10;SL-2099"></textarea>
+    <div>
+      <button class="primary" onclick="closeInv(false)">提交实扫并结单</button>
+      <button class="danger" onclick="closeInv(true)">结单并模拟回执丢失</button>
+      <button onclick="retryInv()">重试取首次清单</button>
+      <button onclick="demoAll()" class="primary">一键演示：开单→盘中领签→结单丢回执→重启重试</button>
+      <span class="mut">提示：先开单，再到上方工位做换签（即“盘点中领签”），然后回本卡填实扫号结单。</span>
+    </div>
+    <div class="log" id="logInv" style="max-height:150px"></div>
+    <div id="invResult"></div>
+  </div>
+
   <div class="card">
     <h2>联调操作</h2>
     <div id="ops">
@@ -87,9 +126,37 @@
     </div>
   </div>
 
+  <div class="row">
+    <div class="card">
+      <h2>封签查询（溯源 · 停发显示）</h2>
+      <div style="display:flex;gap:6px">
+        <input id="qSeal" value="SL-2003" style="max-width:280px">
+        <button class="primary" onclick="querySeal()">查询</button>
+      </div>
+      <div id="sealResult" class="kv" style="margin-top:8px"></div>
+      <div class="mut" style="margin-top:6px">可试：SL-2003（演示短缺停发）、SL-2001（盘中领用后绑定）、SL-1001（旧签作废）、SL-2099（从未入盒）。</div>
+    </div>
+    <div class="card">
+      <h2>盘点核算口径（以 WAL 落盘顺序为准）</h2>
+      <div class="kv">
+        ① <b>开单快照</b>：开单当时盒内“可领”的预印号（账面未用且未停发）。<br>
+        ② <b>盘中领用</b>：开单后、结单前被换签 WAL 发出的可领号（照常换签，不阻断）。<br>
+        ③ <b>短缺·停发</b>：其余可领号中实扫没扫到的 → 列入差异并与清单<b>同帧落盘</b>，
+        立即停发（换签取号自动跳过），封签查询显示“停发”。<br>
+        ④ <b>多扫</b>：实扫号开单时已不可领（此前已发出/已停发）或从未入盒。<br>
+        ⑤ 重启重放 WAL 可继续办未结单；结单已落盘后重试，永远返回<b>首次清单</b>。
+      </div>
+    </div>
+  </div>
+
   <div class="card">
     <h2>换签单台账（含重启找回的）</h2>
     <table id="tblOrders"><thead><tr><th>单号</th><th>仪表</th><th>旧封签(作废)</th><th>新封签</th><th>WAL序号</th><th>时间</th></tr></thead><tbody></tbody></table>
+  </div>
+
+  <div class="card">
+    <h2>盘点单台账（点击行载入清单 / 续办）</h2>
+    <table id="tblInv"><thead><tr><th>盘点单号</th><th>状态</th><th>开单序号</th><th>结单序号</th><th>盘中领用</th><th>短缺停发</th><th>多扫</th><th>时间</th></tr></thead><tbody></tbody></table>
   </div>
 </main>
 <script>
@@ -184,21 +251,248 @@ async function refresh(){
     const s = (await jfetch('GET','/api/state')).body;
     lastPid = s.pid;
     const w = s.wal, rc = w.recovery;
+    const invCur = s.inventory && s.inventory.current;
     $('walbar').textContent =
       `WAL：有效记录 ${w.records} 条｜本进程实际同步(fsync) ${w.sync_count} 次｜文件 ${w.size_bytes}B｜` +
       `上次启动重放 ${rc.applied} 条` + (rc.torn ? `｜丢弃半写尾 ${rc.discarded_bytes}B` : '') +
-      (rc.seeded ? '｜本次为首次建库(已播种)' : '') + `｜封签盒余 ${s.pool_remaining} 张`;
+      (rc.seeded ? '｜本次为首次建库(已播种)' : '') +
+      `｜封签盒账面余 ${s.pool_remaining} 张 / 可领 ${s.pool_claimable} 张` +
+      (invCur ? `｜盘点在办：${invCur.inv_no}` : '｜无在办盘点单');
     $('tblInst').querySelector('tbody').innerHTML = s.instruments.map(i =>
       `<tr><td>${i.code}</td><td>${i.model}</td><td><b>${i.seal}</b></td></tr>`).join('');
-    $('tblPool').querySelector('tbody').innerHTML = s.pool.map(p =>
-      `<tr><td>${p.seal}</td><td>${p.status==='unused'?'<span class="pill ok">未用</span>':'<span class="pill err">已用</span>'}</td></tr>`).join('');
+    $('tblPool').querySelector('tbody').innerHTML = s.pool.map(p => {
+      let pill;
+      if (p.stopped) pill = '<span class="pill err">停发·短缺</span>';
+      else if (p.status === 'unused') pill = '<span class="pill ok">未用</span>';
+      else pill = '<span class="pill err">已用</span>';
+      return `<tr><td>${p.seal}</td><td>${pill}</td></tr>`;
+    }).join('');
     $('tblOrders').querySelector('tbody').innerHTML = s.orders.map(o =>
       `<tr><td>${o.order_no}</td><td>${o.instrument}</td><td>${o.old_seal}</td><td><b>${o.new_seal}</b></td><td>${o.seq}</td><td>${new Date(o.ts*1000).toLocaleString('zh-CN',{hour12:false})}</td></tr>`).join('');
+    renderInvLedger(s);
   } catch(e) {
     $('walbar').textContent = '状态获取失败：' + e;
   }
 }
+
+function renderInvLedger(s){
+  const list = (s.inventory && s.inventory.orders) || [];
+  $('tblInv').querySelector('tbody').innerHTML = list.map(v => {
+    const sm = v.summary || {};
+    const t = v.closed_at || v.opened_at;
+    const status = v.status === 'closed'
+      ? '<span class="pill ok">已结单</span>'
+      : '<span class="pill warn">在办</span>';
+    return `<tr class="clickable" data-inv="${esc(v.inv_no)}" title="点击载入该盘点单">
+      <td>${esc(v.inv_no)}</td><td>${status}</td><td>${v.open_seq ?? ''}</td><td>${v.close_seq ?? ''}</td>
+      <td>${sm.claimed_during ?? ''}</td><td><b style="color:var(--err)">${sm.shortage ?? 0}</b></td>
+      <td>${sm.over_scan ?? 0}</td>
+      <td>${t ? new Date(t*1000).toLocaleString('zh-CN',{hour12:false}) : ''}</td></tr>`;
+  }).join('');
+}
+
+$('tblInv').querySelector('tbody').addEventListener('click', e => {
+  const tr = e.target.closest('tr.clickable');
+  if (tr && tr.dataset.inv) loadInv(tr.dataset.inv);
+});
+
+// ---------------- 交班盘点 ----------------
+
+function parseScanned(text){
+  return text.split(/[\s,，、;；]+/).map(x => x.trim()).filter(Boolean);
+}
+
+function esc(s){ return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+function setInvStatus(html, cls){ $('invStatus').innerHTML = `<span class="pill ${cls||'warn'}">${html}</span>`; }
+
+function fillDemoScans(){
+  // 配合默认预置（盒号 SL-2001~2010）与引导步骤：SL-2001 已在盘点中被换签领走
+  $('invScanned').value = [
+    'SL-2002','SL-2004','SL-2006','SL-2007','SL-2008','SL-2009','SL-2010',
+    'SL-1005',   // 多扫：仪表 PG-005 当前绑定的旧号，从未入盒
+    'SL-2099'    // 多扫：从未入盒的号
+  ].join('\n');
+  log('logInv','warn','已填入演示扫描清单：含 7 个在盒号 + 2 个多扫号；故意漏扫 SL-2003、SL-2005（预期短缺停发）');
+}
+
+function renderInvOpen(inv){
+  setInvStatus(`在办盘点单 <b>${esc(inv.inv_no)}</b>｜开单 WAL 序号 ${inv.seq}｜开单时可领 ${inv.claimable.length} 号：` +
+    inv.claimable.map(s=>`<span class="chip info">${esc(s)}</span>`).join(' '), 'warn');
+  $('invResult').innerHTML = '';
+}
+
+function renderInvResult(body){
+  const r = body.result || body;
+  if (!r || !r.summary) return;
+  const sm = r.summary;
+  const chip = (seals, cls) => (seals||[]).map(s => `<span class="chip ${cls}">${esc(s)}</span>`).join('') || '<span class="mut">无</span>';
+  const claimedRows = (r.claimed_during||[]).map(i =>
+    `<tr><td><b>${esc(i.seal)}</b></td><td>${esc(i.order_no)}</td><td>${esc(i.instrument)}</td><td>${i.seq}</td>` +
+    (i.scanned_also ? '<td class="warn">扫描中也出现</td>' : '<td></td>') + `</tr>`).join('');
+  const overRows = (r.over_scans||[]).map(o =>
+    `<tr><td><b>${esc(o.seal)}</b></td><td>${esc(o.reason_text||o.reason)}</td></tr>`).join('');
+  $('invResult').innerHTML = `
+    <div class="inv-summary">
+      <span class="pill info">开单可领 ${sm.claimable}</span>
+      <span class="pill info">实扫 ${sm.scanned}</span>
+      <span class="pill warn">盘中领用 ${sm.claimed_during}</span>
+      <span class="pill ok">在盒相符 ${sm.present}</span>
+      <span class="pill err">短缺·停发 ${sm.shortage}</span>
+      <span class="pill err">多扫 ${sm.over_scan}</span>
+      ${body.replayed ? '<span class="pill warn">重试：首次清单（未新写 WAL）</span>' : '<span class="pill ok">结单帧已落盘</span>'}
+    </div>
+    <div class="inv-grid">
+      <div class="inv-col">
+        <h3>⛔ 短缺并已停发（差异清单与停发状态同帧落盘）</h3>
+        <div class="chips">${chip(r.shortages,'err')}</div>
+        <h3>📦 在盒实扫相符</h3>
+        <div class="chips">${chip(r.present,'ok')}</div>
+      </div>
+      <div class="inv-col">
+        <h3>🔄 盘中领用（开单可领、结单前由换签发出）</h3>
+        <table><thead><tr><th>发出新号</th><th>换签单号</th><th>仪表</th><th>WAL序号</th><th>备注</th></tr></thead>
+        <tbody>${claimedRows || '<tr><td colspan="5" class="mut">无</td></tr>'}</tbody></table>
+        <h3>🔍 多扫（开单时已不可领 / 从未入盒）</h3>
+        <table><thead><tr><th>扫到号</th><th>判定原因</th></tr></thead>
+        <tbody>${overRows || '<tr><td colspan="2" class="mut">无</td></tr>'}</tbody></table>
+      </div>
+    </div>`;
+  setInvStatus(`盘点单 <b>${esc(r.inv_no)}</b> 已结单（结单序号 ${body.close_seq ?? r.close_seq ?? '—'}）：` +
+    `短缺停发 ${sm.shortage} 个、多扫 ${sm.over_scan} 个、盘中领用 ${sm.claimed_during} 个`,
+    (sm.shortage || sm.over_scan) ? 'err' : 'ok');
+}
+
+async function openInv(){
+  const inv = $('invNo').value.trim();
+  if (!inv) { log('logInv','err','请填盘点单号'); return; }
+  try {
+    const r = await jfetch('POST','/api/inventory/open',{inv_no:inv});
+    if (r.status===200 && r.body.inventory) {
+      log('logInv', r.body.replayed?'warn':'ok', `[${r.status}] ${r.body.message}（WAL同步 ${r.body.wal_synced} 次）`);
+      renderInvOpen(r.body.inventory);
+    } else {
+      log('logInv','err', `[${r.status}] ${r.body.status} ${r.body.message||''}` +
+        (r.body.current ? `（在办：${r.body.current.inv_no}）` : ''));
+      if (r.body.current) { $('invNo').value = r.body.current.inv_no; renderInvOpen(r.body.current); }
+    }
+    refresh();
+  } catch(e) { log('logInv','err','开单请求失败：'+e); }
+}
+
+async function closeInv(crash){
+  const inv = $('invNo').value.trim();
+  const scanned = parseScanned($('invScanned').value);
+  if (!inv) { log('logInv','err','请填盘点单号'); return; }
+  if (!scanned.length) { log('logInv','err','请先填写实扫号（或点“填入演示扫描清单”）'); return; }
+  const t0 = performance.now();
+  try {
+    const r = await jfetch('POST','/api/inventory/close',{inv_no:inv, scanned, simulate_crash:!!crash});
+    if (r.status===200) {
+      log('logInv', r.body.replayed?'warn':'ok',
+        `[${r.status}] ${r.body.message}｜本单WAL同步 ${r.body.wal_synced} 次｜耗时 ${Math.round(performance.now()-t0)}ms`);
+      renderInvResult(r.body);
+    } else {
+      log('logInv','err', `[${r.status}] ${r.body.status} ${r.body.message||''}`);
+      if (r.body.result) renderInvResult(r.body);
+    }
+    refresh();
+    return r;
+  } catch(e) {
+    // 连接被掐断：simulate_crash 生效时结单帧已 fsync，回执没送到
+    log('logInv','err', `结单回执未送达（连接中断，${Math.round(performance.now()-t0)}ms）——结单应已落盘，等待服务重启后重试取首次清单…`);
+    const up = await waitUp();
+    if (up) {
+      const q = await jfetch('GET','/api/inventory/'+encodeURIComponent(inv));
+      if (q.status===200 && q.body.status==='closed') {
+        renderInvResult(q.body);
+        log('logInv','ok', `服务已重启，凭单号 ${inv} 重试取回首次清单：短缺 ${q.body.result.summary.shortage}、多扫 ${q.body.result.summary.over_scan}，停发状态已随 WAL 恢复`);
+      } else {
+        log('logInv','err', `重启后查询盘点单失败：${JSON.stringify(q.body)}`);
+      }
+      refresh();
+    } else {
+      log('logInv','err','等待服务自动重启超时：Docker Compose 会自动拉起；本地裸跑请手动重启后点“重试取首次清单”');
+    }
+    return null;
+  }
+}
+
+async function retryInv(){
+  const inv = $('invNo').value.trim();
+  if (!inv) return;
+  const q = await jfetch('GET','/api/inventory/'+encodeURIComponent(inv));
+  if (q.status===200) {
+    if (q.body.status==='closed') { renderInvResult(q.body); log('logInv','ok', `重试 GET ${inv}：返回落盘的首次清单（不新写 WAL）`); }
+    else { renderInvOpen(q.body.inventory); log('logInv','warn', `盘点单 ${inv} 仍在办，可继续填实扫号结单（重启续办）`); }
+  } else log('logInv','err', `查询失败 [${q.status}] ${JSON.stringify(q.body)}`);
+}
+
+async function loadCurrentInv(){
+  const q = await jfetch('GET','/api/inventory/current');
+  if (q.status===200 && q.body.status==='open') {
+    $('invNo').value = q.body.inventory.inv_no;
+    renderInvOpen(q.body.inventory);
+    log('logInv','warn', `发现未结盘点单 ${q.body.inventory.inv_no}（重启后续办）：开单可领 ${q.body.inventory.claimable.length} 号，填实扫号即可结单`);
+  } else {
+    setInvStatus('当前没有在办盘点单，填单号后点“开盘点单”', 'ok');
+  }
+}
+
+async function loadInv(inv){
+  $('invNo').value = inv;
+  await retryInv();
+  $('invCard').scrollIntoView({behavior:'smooth', block:'start'});
+}
+
+async function querySeal(){
+  const seal = $('qSeal').value.trim();
+  const box = $('sealResult');
+  if (!seal) { box.innerHTML = '<span class="mut">请填封签号</span>'; return; }
+  const r = await jfetch('GET','/api/seals/'+encodeURIComponent(seal));
+  const b = r.body;
+  if (r.status!==200) { box.innerHTML = `⛔ <b>${esc(seal)}</b>：未入册（${esc(b.where||'unknown')}），系统中从未登记`; return; }
+  if (b.where==='stopped') {
+    box.innerHTML = `🚫 <b>${esc(b.seal)}</b>：<span class="pill err">停发</span> ${esc(b.message||'')}<br>` +
+      `停发依据：盘点单 <b>${esc(b.stopped_by)}</b>（${new Date(b.stopped_at*1000).toLocaleString('zh-CN',{hour12:false})}）｜盒内账面状态：${esc(b.pool_status||'')}`;
+  } else if (b.where==='bound') {
+    box.innerHTML = `🔗 <b>${esc(b.seal)}</b>：<span class="pill ok">在绑</span> 当前绑定仪表 <b>${esc(b.instrument)}</b>`;
+  } else if (b.where==='voided') {
+    const v = b.void||{};
+    box.innerHTML = `🗑 <b>${esc(b.seal)}</b>：<span class="pill warn">已作废</span> 被换签单 <b>${esc(v.by_order)}</b> 换出为 <b>${esc(v.new_seal)}</b>`;
+  } else if (b.where==='pool_unused') {
+    box.innerHTML = `📦 <b>${esc(b.seal)}</b>：<span class="pill ok">盒中未用·可领</span>`;
+  } else {
+    box.innerHTML = esc(JSON.stringify(b));
+  }
+}
+
+async function demoAll(){
+  // 面向全新 ./data（Docker Compose 首次启动）的一键网页演示编排
+  const inv = $('invNo').value.trim() || 'INV-DEMO-01';
+  $('invNo').value = inv;
+  log('logInv','warn','【一键演示 1/4】开盘点单…');
+  let ro = await jfetch('POST','/api/inventory/open',{inv_no:inv});
+  if (ro.status===409 && ro.body.status==='inventory_in_progress') {
+    $('invNo').value = ro.body.current.inv_no;
+    log('logInv','warn',`已有在办单 ${ro.body.current.inv_no}，直接续用`);
+  } else if (ro.status===200 && ro.body.inventory) {
+    renderInvOpen(ro.body.inventory); log('logInv','ok', ro.body.message);
+  } else if (ro.status===409 && ro.body.status==='inventory_closed') {
+    renderInvResult(ro.body); log('logInv','warn',`${inv} 已结单，直接展示首次清单；如需重跑请清空 ./data 后重启`); refresh(); return;
+  }
+  log('logInv','warn','【一键演示 2/4】盘点中在工位 A 换签 SL-1001（领走盒内首张 SL-2001，记为盘中领用）…');
+  const rr = await jfetch('POST','/api/replace',{order_no:'JD-INV-DEMO-CLAIM', old_seal:'SL-1001'});
+  log('logInv', rr.status===200?'ok':'warn', `换签结果 [${rr.status}] ${rr.body.status||''} 新号=${rr.body.new_seal||'-'} ${rr.body.message||''}`);
+  fillDemoScans();
+  log('logInv','warn','【一键演示 3/4】提交实扫并模拟结单回执丢失（结单帧落盘后进程退出）…');
+  await closeInv(true);
+  log('logInv','ok','【一键演示 4/4】重启重试已在上面自动完成；可在“封签查询”查 SL-2003 看到停发，或点盘点台账行复查清单。');
+}
+
 refresh();
+loadCurrentInv();
+querySeal();
 </script>
 </body>
 </html>
